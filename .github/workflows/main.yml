@@ -1,0 +1,93 @@
+name: SSH_TAILSCALE_TIPSUNIX
+
+on:
+  # Trigger workflow manually from the GitHub UI
+  workflow_dispatch:
+
+jobs:
+  secure-ssh:
+    # Use the Linux runner
+    runs-on: ubuntu-latest
+    # Set a long timeout (maximum for GitHub hosted runners is 6 hours)
+    timeout-minutes: 360
+
+    steps:
+      - name: Update System and Install SSH/Tailscale Dependencies
+        run: |
+          # Update package list and install necessary tools
+          sudo apt-get update
+          sudo apt-get install -y openssh-server tailscale wget
+          
+          # Ensure SSH service is running
+          sudo service ssh start
+
+      - name: Create SSH User with Secure Password
+        run: |
+          # Generate a secure password
+          PASSWORD=$(LC_ALL=C tr -dc 'A-Za-z0-9!@#$%^&*()_+=-' < /dev/urandom | head -c 16)
+          USERNAME="sshuser"
+
+          # Create a new user (with /bin/bash shell) and set their password
+          sudo useradd -m -s /bin/bash "$USERNAME"
+          echo "$USERNAME:$PASSWORD" | sudo chpasswd
+          
+          # Add the user to the sudo group for administrative access (optional, remove if not needed)
+          sudo usermod -aG sudo "$USERNAME"
+          
+          # Export credentials to environment variables for later use
+          echo "SSH_CREDS=User: $USERNAME | Password: $PASSWORD" >> $GITHUB_ENV
+          echo "SSH_USERNAME=$USERNAME" >> $GITHUB_ENV
+          
+          echo "User $USERNAME created."
+
+      - name: Configure Tailscale
+        run: |
+          # Start Tailscale service
+          sudo tailscale up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-linux-$GITHUB_RUN_ID --accept-routes=false
+
+      - name: Wait for Tailscale IP Assignment
+        id: get_ip
+        run: |
+          TS_IP=""
+          RETRY_COUNT=0
+          # Wait until the Tailscale IP is assigned
+          while [ -z "$TS_IP" ] && [ $RETRY_COUNT -lt 10 ]; do
+            TS_IP=$(sudo tailscale ip -4)
+            sleep 5
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+          done
+          
+          if [ -z "$TS_IP" ]; then
+            echo "Tailscale IP not assigned. Exiting."
+            exit 1
+          fi
+          
+          # Export the IP address
+          echo "TAILSCALE_IP=$TS_IP" >> $GITHUB_ENV
+          echo "Tailscale IP: $TS_IP"
+
+      - name: Verify SSH Accessibility
+        run: |
+          # Test local SSH connectivity on port 22
+          # We use netcat to test the port locally
+          nc -zv 127.0.0.1 22
+          if [ $? -ne 0 ]; then
+            echo "Local SSH service check failed!"
+            exit 1
+          fi
+          echo "SSH service is running locally on port 22."
+
+      - name: Maintain Connection and Display Credentials
+        run: |
+          echo -e "\n=== SSH ACCESS ==="
+          echo "http://www.youtube.com/@TipsUNIX"
+          echo "Address: $TAILSCALE_IP (Port 22)"
+          echo "Username: $SSH_USERNAME"
+          echo "Password: $(echo $SSH_CREDS | cut -d '|' -f 2 | sed 's/ Password: //')"
+          echo "==================\n"
+          
+          # Keep runner active until manually cancelled (equivalent to Windows' while ($true) { Start-Sleep... })
+          while true; do
+              echo "[$(date)] SSH Active - Use Ctrl+C in workflow to terminate"
+              sleep 300
+          done
